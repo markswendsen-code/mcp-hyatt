@@ -1,0 +1,402 @@
+#!/usr/bin/env node
+
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  Tool,
+} from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import {
+  login,
+  searchHotels,
+  getHotelDetails,
+  getRoomRates,
+  bookRoom,
+  getReservations,
+  getReservationDetails,
+  cancelReservation,
+  modifyReservation,
+  getWorldOfHyattBalance,
+  getRewardsHistory,
+  redeemPoints,
+  closeSession,
+} from './browser.js';
+
+const server = new Server(
+  {
+    name: '@striderlabs/mcp-hyatt',
+    version: '1.0.0',
+  },
+  {
+    capabilities: {
+      tools: {},
+    },
+  }
+);
+
+const tools: Tool[] = [
+  {
+    name: 'hyatt_login',
+    description: 'Log in to a Hyatt / World of Hyatt account. Must be called before using account-specific tools.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        email: { type: 'string', description: 'Hyatt account email address' },
+        password: { type: 'string', description: 'Hyatt account password' },
+      },
+      required: ['email', 'password'],
+    },
+  },
+  {
+    name: 'hyatt_search_hotels',
+    description: 'Search for Hyatt hotels by location and dates.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        location: { type: 'string', description: 'City, airport code, or address to search near' },
+        check_in: { type: 'string', description: 'Check-in date in YYYY-MM-DD format' },
+        check_out: { type: 'string', description: 'Check-out date in YYYY-MM-DD format' },
+        guests: { type: 'number', description: 'Number of guests (default: 1)', default: 1 },
+        brand: {
+          type: 'string',
+          description: 'Optional Hyatt brand filter (e.g., "Park Hyatt", "Grand Hyatt", "Hyatt Regency", "Hyatt Place", "Hyatt House", "Alila", "Andaz", "Thompson Hotels", "Caption by Hyatt")',
+        },
+      },
+      required: ['location', 'check_in', 'check_out'],
+    },
+  },
+  {
+    name: 'hyatt_get_hotel_details',
+    description: 'Get detailed information about a specific Hyatt hotel.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        hotel_id: { type: 'string', description: 'Hotel ID or slug from search results' },
+      },
+      required: ['hotel_id'],
+    },
+  },
+  {
+    name: 'hyatt_get_room_rates',
+    description: 'Get available room types and rates for a hotel on specific dates.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        hotel_id: { type: 'string', description: 'Hotel ID or slug' },
+        check_in: { type: 'string', description: 'Check-in date in YYYY-MM-DD format' },
+        check_out: { type: 'string', description: 'Check-out date in YYYY-MM-DD format' },
+        guests: { type: 'number', description: 'Number of guests (default: 1)', default: 1 },
+      },
+      required: ['hotel_id', 'check_in', 'check_out'],
+    },
+  },
+  {
+    name: 'hyatt_book_room',
+    description: 'Book a hotel room at a Hyatt property. Requires login first.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        hotel_id: { type: 'string', description: 'Hotel ID or slug' },
+        room_type: { type: 'string', description: 'Room type name (from hyatt_get_room_rates)' },
+        check_in: { type: 'string', description: 'Check-in date in YYYY-MM-DD format' },
+        check_out: { type: 'string', description: 'Check-out date in YYYY-MM-DD format' },
+        guest_info: {
+          type: 'object',
+          description: 'Primary guest information',
+          properties: {
+            firstName: { type: 'string', description: 'First name' },
+            lastName: { type: 'string', description: 'Last name' },
+            email: { type: 'string', description: 'Email address' },
+            phone: { type: 'string', description: 'Phone number (optional)' },
+            specialRequests: { type: 'string', description: 'Special requests (optional)' },
+          },
+          required: ['firstName', 'lastName', 'email'],
+        },
+      },
+      required: ['hotel_id', 'room_type', 'check_in', 'check_out', 'guest_info'],
+    },
+  },
+  {
+    name: 'hyatt_get_reservations',
+    description: 'Get all upcoming and past reservations for the logged-in account.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      required: [],
+    },
+  },
+  {
+    name: 'hyatt_get_reservation_details',
+    description: 'Get detailed information about a specific reservation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        confirmation_number: { type: 'string', description: 'Reservation confirmation number' },
+      },
+      required: ['confirmation_number'],
+    },
+  },
+  {
+    name: 'hyatt_cancel_reservation',
+    description: 'Cancel an existing reservation. Requires login.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        confirmation_number: { type: 'string', description: 'Reservation confirmation number to cancel' },
+      },
+      required: ['confirmation_number'],
+    },
+  },
+  {
+    name: 'hyatt_modify_reservation',
+    description: 'Modify an existing reservation (dates, guests, room type, special requests). Requires login.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        confirmation_number: { type: 'string', description: 'Reservation confirmation number' },
+        changes: {
+          type: 'object',
+          description: 'Fields to change',
+          properties: {
+            checkIn: { type: 'string', description: 'New check-in date (YYYY-MM-DD)' },
+            checkOut: { type: 'string', description: 'New check-out date (YYYY-MM-DD)' },
+            guests: { type: 'number', description: 'New number of guests' },
+            roomType: { type: 'string', description: 'New room type' },
+            specialRequests: { type: 'string', description: 'Updated special requests' },
+          },
+        },
+      },
+      required: ['confirmation_number', 'changes'],
+    },
+  },
+  {
+    name: 'hyatt_get_world_of_hyatt_balance',
+    description: 'Get the World of Hyatt points balance, tier status, and qualifying nights for the logged-in account.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      required: [],
+    },
+  },
+  {
+    name: 'hyatt_get_rewards_history',
+    description: 'Get the World of Hyatt points earning and redemption history.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      required: [],
+    },
+  },
+  {
+    name: 'hyatt_redeem_points',
+    description: 'Check award availability and redeem World of Hyatt points for a hotel stay.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        hotel_id: { type: 'string', description: 'Hotel ID or slug' },
+        check_in: { type: 'string', description: 'Check-in date in YYYY-MM-DD format' },
+        check_out: { type: 'string', description: 'Check-out date in YYYY-MM-DD format' },
+        guests: { type: 'number', description: 'Number of guests (default: 1)', default: 1 },
+      },
+      required: ['hotel_id', 'check_in', 'check_out'],
+    },
+  },
+];
+
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const { name, arguments: args } = request.params;
+
+  try {
+    switch (name) {
+      case 'hyatt_login': {
+        const { email, password } = z.object({
+          email: z.string(),
+          password: z.string(),
+        }).parse(args);
+        const result = await login(email, password);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+        };
+      }
+
+      case 'hyatt_search_hotels': {
+        const params = z.object({
+          location: z.string(),
+          check_in: z.string(),
+          check_out: z.string(),
+          guests: z.number().optional().default(1),
+          brand: z.string().optional(),
+        }).parse(args);
+        const results = await searchHotels({
+          location: params.location,
+          checkIn: params.check_in,
+          checkOut: params.check_out,
+          guests: params.guests,
+          brand: params.brand,
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify(results, null, 2) }],
+        };
+      }
+
+      case 'hyatt_get_hotel_details': {
+        const { hotel_id } = z.object({ hotel_id: z.string() }).parse(args);
+        const details = await getHotelDetails(hotel_id);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(details, null, 2) }],
+        };
+      }
+
+      case 'hyatt_get_room_rates': {
+        const params = z.object({
+          hotel_id: z.string(),
+          check_in: z.string(),
+          check_out: z.string(),
+          guests: z.number().optional().default(1),
+        }).parse(args);
+        const rates = await getRoomRates({
+          hotelId: params.hotel_id,
+          checkIn: params.check_in,
+          checkOut: params.check_out,
+          guests: params.guests,
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify(rates, null, 2) }],
+        };
+      }
+
+      case 'hyatt_book_room': {
+        const params = z.object({
+          hotel_id: z.string(),
+          room_type: z.string(),
+          check_in: z.string(),
+          check_out: z.string(),
+          guest_info: z.object({
+            firstName: z.string(),
+            lastName: z.string(),
+            email: z.string(),
+            phone: z.string().optional(),
+            specialRequests: z.string().optional(),
+          }),
+        }).parse(args);
+        const confirmation = await bookRoom({
+          hotelId: params.hotel_id,
+          roomType: params.room_type,
+          checkIn: params.check_in,
+          checkOut: params.check_out,
+          guestInfo: params.guest_info,
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify(confirmation, null, 2) }],
+        };
+      }
+
+      case 'hyatt_get_reservations': {
+        const reservations = await getReservations();
+        return {
+          content: [{ type: 'text', text: JSON.stringify(reservations, null, 2) }],
+        };
+      }
+
+      case 'hyatt_get_reservation_details': {
+        const { confirmation_number } = z.object({ confirmation_number: z.string() }).parse(args);
+        const details = await getReservationDetails(confirmation_number);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(details, null, 2) }],
+        };
+      }
+
+      case 'hyatt_cancel_reservation': {
+        const { confirmation_number } = z.object({ confirmation_number: z.string() }).parse(args);
+        const result = await cancelReservation(confirmation_number);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+        };
+      }
+
+      case 'hyatt_modify_reservation': {
+        const params = z.object({
+          confirmation_number: z.string(),
+          changes: z.object({
+            checkIn: z.string().optional(),
+            checkOut: z.string().optional(),
+            guests: z.number().optional(),
+            roomType: z.string().optional(),
+            specialRequests: z.string().optional(),
+          }),
+        }).parse(args);
+        const result = await modifyReservation(params.confirmation_number, params.changes);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+        };
+      }
+
+      case 'hyatt_get_world_of_hyatt_balance': {
+        const balance = await getWorldOfHyattBalance();
+        return {
+          content: [{ type: 'text', text: JSON.stringify(balance, null, 2) }],
+        };
+      }
+
+      case 'hyatt_get_rewards_history': {
+        const history = await getRewardsHistory();
+        return {
+          content: [{ type: 'text', text: JSON.stringify(history, null, 2) }],
+        };
+      }
+
+      case 'hyatt_redeem_points': {
+        const params = z.object({
+          hotel_id: z.string(),
+          check_in: z.string(),
+          check_out: z.string(),
+          guests: z.number().optional().default(1),
+        }).parse(args);
+        const result = await redeemPoints({
+          hotelId: params.hotel_id,
+          checkIn: params.check_in,
+          checkOut: params.check_out,
+          guests: params.guests,
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+        };
+      }
+
+      default:
+        throw new Error(`Unknown tool: ${name}`);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      content: [{ type: 'text', text: `Error: ${message}` }],
+      isError: true,
+    };
+  }
+});
+
+// Cleanup on exit
+process.on('SIGINT', async () => {
+  await closeSession();
+  process.exit(0);
+});
+
+process.on('SIGTERM', async () => {
+  await closeSession();
+  process.exit(0);
+});
+
+async function main() {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error('@striderlabs/mcp-hyatt server running on stdio');
+}
+
+main().catch((err) => {
+  console.error('Fatal error:', err);
+  process.exit(1);
+});
