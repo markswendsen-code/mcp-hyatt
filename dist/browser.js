@@ -432,6 +432,11 @@ async function bookRoom(params) {
                 totalPrice: totalMatch ? parseFloat(totalMatch[0].replace(',', '')) : null,
             };
         });
+        // VERIFY-OR-FAIL-LOUD: only report success if a REAL confirmation number was read from the page.
+        if (!confirmation.confirmationNumber || confirmation.confirmationNumber === 'PENDING') {
+            throw new Error('Booking could not be verified: no confirmation number was found on the page after submission. ' +
+                'The reservation may NOT have been created. Check your Hyatt account reservations before retrying.');
+        }
         return {
             confirmationNumber: confirmation.confirmationNumber,
             hotelName: params.hotelId,
@@ -572,13 +577,16 @@ async function cancelReservation(confirmationNumber) {
             await confirmBtn.click();
             await page.waitForTimeout(3000);
         }
-        // Check for success message
+        // VERIFY-OR-FAIL-LOUD: only report success if a real success/cancellation indicator is present.
         const successEl = await page.$('[data-testid="success"], .success-message, [class*="success"]');
         if (successEl) {
             const successText = await successEl.textContent();
             return { success: true, message: successText?.trim() || 'Reservation cancelled successfully' };
         }
-        return { success: true, message: `Cancellation submitted for reservation ${confirmationNumber}` };
+        return {
+            success: false,
+            message: `Cancellation could not be verified for reservation ${confirmationNumber}: no success confirmation was found on the page. The reservation may still be active. Verify in your Hyatt account before retrying.`,
+        };
     }
     catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -647,9 +655,16 @@ async function modifyReservation(confirmationNumber, changes) {
             catch { /* try next */ }
         }
         await page.waitForTimeout(3000);
-        // Look for new confirmation number
+        // VERIFY-OR-FAIL-LOUD: require a real on-page success indicator before reporting success.
         const confirmEl = await page.$('[data-testid="confirmation-number"], .confirmation-number');
         const newConfNum = confirmEl ? (await confirmEl.textContent())?.trim() : undefined;
+        const successEl = await page.$('[data-testid="success"], .success-message, [class*="success"]');
+        if (!confirmEl && !successEl) {
+            return {
+                success: false,
+                message: `Modification could not be verified for reservation ${confirmationNumber}: no confirmation or success indicator was found on the page. Changes may NOT have been applied. Verify in your Hyatt account before retrying.`,
+            };
+        }
         return {
             success: true,
             message: 'Reservation modification submitted successfully',

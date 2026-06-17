@@ -1,6 +1,6 @@
 {
   "name": "@striderlabs/mcp-hyatt",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "MCP server connector for Hyatt Hotels using Playwright browser automation",
   "main": "dist/index.js",
   "bin": {
@@ -11,7 +11,13 @@
     "start": "node dist/index.js",
     "dev": "ts-node src/index.ts"
   },
-  "keywords": ["mcp", "hyatt", "hotels", "playwright", "automation"],
+  "keywords": [
+    "mcp",
+    "hyatt",
+    "hotels",
+    "playwright",
+    "automation"
+  ],
   "author": "Strider Labs",
   "license": "MIT",
   "dependencies": {

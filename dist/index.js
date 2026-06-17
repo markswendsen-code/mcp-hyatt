@@ -72,7 +72,7 @@ const tools = [
     },
     {
         name: 'hyatt_book_room',
-        description: 'Book a hotel room at a Hyatt property. Requires login first.',
+        description: 'Book a hotel room at a Hyatt property. Requires login first. PAID/IRREVERSIBLE: call once without confirm to preview; re-call with confirm:true to actually book.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -80,6 +80,7 @@ const tools = [
                 room_type: { type: 'string', description: 'Room type name (from hyatt_get_room_rates)' },
                 check_in: { type: 'string', description: 'Check-in date in YYYY-MM-DD format' },
                 check_out: { type: 'string', description: 'Check-out date in YYYY-MM-DD format' },
+                confirm: { type: 'boolean', description: 'Must be true to actually book. If omitted/false, returns a preview only and does NOT book.', default: false },
                 guest_info: {
                     type: 'object',
                     description: 'Primary guest information',
@@ -118,22 +119,24 @@ const tools = [
     },
     {
         name: 'hyatt_cancel_reservation',
-        description: 'Cancel an existing reservation. Requires login.',
+        description: 'Cancel an existing reservation. Requires login. IRREVERSIBLE: call once without confirm to preview; re-call with confirm:true to actually cancel.',
         inputSchema: {
             type: 'object',
             properties: {
                 confirmation_number: { type: 'string', description: 'Reservation confirmation number to cancel' },
+                confirm: { type: 'boolean', description: 'Must be true to actually cancel. If omitted/false, returns a preview only and does NOT cancel.', default: false },
             },
             required: ['confirmation_number'],
         },
     },
     {
         name: 'hyatt_modify_reservation',
-        description: 'Modify an existing reservation (dates, guests, room type, special requests). Requires login.',
+        description: 'Modify an existing reservation (dates, guests, room type, special requests). Requires login. IRREVERSIBLE: call once without confirm to preview; re-call with confirm:true to actually modify.',
         inputSchema: {
             type: 'object',
             properties: {
                 confirmation_number: { type: 'string', description: 'Reservation confirmation number' },
+                confirm: { type: 'boolean', description: 'Must be true to actually modify. If omitted/false, returns a preview only and does NOT modify.', default: false },
                 changes: {
                     type: 'object',
                     description: 'Fields to change',
@@ -169,7 +172,7 @@ const tools = [
     },
     {
         name: 'hyatt_redeem_points',
-        description: 'Check award availability and redeem World of Hyatt points for a hotel stay.',
+        description: 'Check award availability and redeem World of Hyatt points for a hotel stay. PAID/IRREVERSIBLE when confirm:true. Call once without confirm to preview award availability and points cost; re-call with confirm:true to actually redeem.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -177,6 +180,7 @@ const tools = [
                 check_in: { type: 'string', description: 'Check-in date in YYYY-MM-DD format' },
                 check_out: { type: 'string', description: 'Check-out date in YYYY-MM-DD format' },
                 guests: { type: 'number', description: 'Number of guests (default: 1)', default: 1 },
+                confirm: { type: 'boolean', description: 'Must be true to actually redeem points. If omitted/false, returns award availability preview only and does NOT redeem.', default: false },
             },
             required: ['hotel_id', 'check_in', 'check_out'],
         },
@@ -246,6 +250,7 @@ server.setRequestHandler(types_js_1.CallToolRequestSchema, async (request) => {
                     room_type: zod_1.z.string(),
                     check_in: zod_1.z.string(),
                     check_out: zod_1.z.string(),
+                    confirm: zod_1.z.boolean().optional().default(false),
                     guest_info: zod_1.z.object({
                         firstName: zod_1.z.string(),
                         lastName: zod_1.z.string(),
@@ -254,6 +259,23 @@ server.setRequestHandler(types_js_1.CallToolRequestSchema, async (request) => {
                         specialRequests: zod_1.z.string().optional(),
                     }),
                 }).parse(args);
+                if (params.confirm !== true) {
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify({
+                                    preview: true,
+                                    action: 'book_room',
+                                    warning: 'This will book a PAID hotel reservation. No booking has been made.',
+                                    details: {
+                                        hotel_id: params.hotel_id,
+                                        room_type: params.room_type,
+                                        check_in: params.check_in,
+                                        check_out: params.check_out,
+                                        guest: `${params.guest_info.firstName} ${params.guest_info.lastName}`,
+                                    },
+                                    next_step: 're-call hyatt_book_room with confirm:true to actually book this room.',
+                                }, null, 2) }],
+                    };
+                }
                 const confirmation = await (0, browser_js_1.bookRoom)({
                     hotelId: params.hotel_id,
                     roomType: params.room_type,
@@ -279,7 +301,22 @@ server.setRequestHandler(types_js_1.CallToolRequestSchema, async (request) => {
                 };
             }
             case 'hyatt_cancel_reservation': {
-                const { confirmation_number } = zod_1.z.object({ confirmation_number: zod_1.z.string() }).parse(args);
+                const cp = zod_1.z.object({
+                    confirmation_number: zod_1.z.string(),
+                    confirm: zod_1.z.boolean().optional().default(false),
+                }).parse(args);
+                const confirmation_number = cp.confirmation_number;
+                if (cp.confirm !== true) {
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify({
+                                    preview: true,
+                                    action: 'cancel_reservation',
+                                    warning: 'This will CANCEL a reservation. This may be irreversible and may incur fees. No cancellation has been made.',
+                                    details: { confirmation_number },
+                                    next_step: 're-call hyatt_cancel_reservation with confirm:true to actually cancel.',
+                                }, null, 2) }],
+                    };
+                }
                 const result = await (0, browser_js_1.cancelReservation)(confirmation_number);
                 return {
                     content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
@@ -288,6 +325,7 @@ server.setRequestHandler(types_js_1.CallToolRequestSchema, async (request) => {
             case 'hyatt_modify_reservation': {
                 const params = zod_1.z.object({
                     confirmation_number: zod_1.z.string(),
+                    confirm: zod_1.z.boolean().optional().default(false),
                     changes: zod_1.z.object({
                         checkIn: zod_1.z.string().optional(),
                         checkOut: zod_1.z.string().optional(),
@@ -296,6 +334,17 @@ server.setRequestHandler(types_js_1.CallToolRequestSchema, async (request) => {
                         specialRequests: zod_1.z.string().optional(),
                     }),
                 }).parse(args);
+                if (params.confirm !== true) {
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify({
+                                    preview: true,
+                                    action: 'modify_reservation',
+                                    warning: 'This will MODIFY an existing reservation and may change the price. No changes have been made.',
+                                    details: { confirmation_number: params.confirmation_number, changes: params.changes },
+                                    next_step: 're-call hyatt_modify_reservation with confirm:true to actually apply these changes.',
+                                }, null, 2) }],
+                    };
+                }
                 const result = await (0, browser_js_1.modifyReservation)(params.confirmation_number, params.changes);
                 return {
                     content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
@@ -319,7 +368,25 @@ server.setRequestHandler(types_js_1.CallToolRequestSchema, async (request) => {
                     check_in: zod_1.z.string(),
                     check_out: zod_1.z.string(),
                     guests: zod_1.z.number().optional().default(1),
+                    confirm: zod_1.z.boolean().optional().default(false),
                 }).parse(args);
+                if (params.confirm !== true) {
+                    const preview = await (0, browser_js_1.redeemPoints)({
+                        hotelId: params.hotel_id,
+                        checkIn: params.check_in,
+                        checkOut: params.check_out,
+                        guests: params.guests,
+                    });
+                    return {
+                        content: [{ type: 'text', text: JSON.stringify({
+                                    preview: true,
+                                    action: 'redeem_points',
+                                    warning: 'This previews award availability and points cost. No points have been redeemed.',
+                                    availability: preview,
+                                    next_step: 're-call hyatt_redeem_points with confirm:true to proceed with points redemption.',
+                                }, null, 2) }],
+                    };
+                }
                 const result = await (0, browser_js_1.redeemPoints)({
                     hotelId: params.hotel_id,
                     checkIn: params.check_in,
